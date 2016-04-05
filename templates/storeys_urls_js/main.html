@@ -1,8 +1,10 @@
 define(
-    ['storeys/conf/urls'],
-    function re(urls) {
+    ['storeys/conf/urls', 'storeys/contrib/auth/decorators', 'storeys/views/generic/base'],
+    function(urls, decorators, base) { {
       var url = urls.url,
-          include = urls.include;
+          include = urls.include,
+          TemplateView = base.TemplateView;
+
 
       return [
           {% for url in urls %}
