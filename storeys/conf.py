@@ -1,0 +1,71 @@
+"""Read ``settings.STOREYS``.
+
+One dict, no second config file. Unknown keys are an error so a typo does
+not silently export nothing.
+"""
+
+import os
+from pathlib import Path
+
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
+
+_KEYS = {"APPS", "VIEWS", "OUTPUT", "HASH_ROUTES", "IMPORT", "JS"}
+
+
+class StoreysConfigError(ImproperlyConfigured):
+    """``STOREYS`` is missing a value or has the wrong shape."""
+
+
+def get_config():
+    raw = getattr(settings, "STOREYS", {})
+    if raw is None:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise StoreysConfigError("STOREYS must be a dict.")
+    unknown = sorted(set(raw) - _KEYS)
+    if unknown:
+        raise StoreysConfigError(f"Unknown STOREYS keys: {', '.join(unknown)}.")
+
+    js = raw.get("JS", os.environ.get("STOREYS_JS") or None)
+    if js is not None and not isinstance(js, (str, Path)):
+        raise StoreysConfigError("STOREYS['JS'] must be a path.")
+
+    return {
+        "APPS": _strings(raw, "APPS"),
+        "VIEWS": _strings(raw, "VIEWS"),
+        "OUTPUT": _output(raw.get("OUTPUT")),
+        "HASH_ROUTES": _flag(raw.get("HASH_ROUTES", True)),
+        "IMPORT": _import_from(raw.get("IMPORT", "storeys")),
+        "JS": None if js in (None, "") else Path(js),
+    }
+
+
+def _strings(raw, key):
+    value = raw.get(key, [])
+    if isinstance(value, tuple):
+        value = list(value)
+    if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
+        raise StoreysConfigError(f"STOREYS['{key}'] must be a list of non-empty strings.")
+    return list(value)
+
+
+def _flag(value):
+    if not isinstance(value, bool):
+        raise StoreysConfigError("STOREYS['HASH_ROUTES'] must be true or false.")
+    return value
+
+
+def _import_from(value):
+    if not isinstance(value, str) or not value.strip():
+        raise StoreysConfigError("STOREYS['IMPORT'] must be a non-empty string.")
+    return value
+
+
+def _output(value):
+    if value is None:
+        base = getattr(settings, "BASE_DIR", None)
+        if not base:
+            raise StoreysConfigError("Set STOREYS['OUTPUT'] or BASE_DIR.")
+        return Path(base) / "storeys_export"
+    return Path(value)
