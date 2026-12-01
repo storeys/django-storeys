@@ -31,8 +31,24 @@ await resolver.load();
 const engine = new storeys.TemplateEngine(options);
 engine.useResolver(resolver);
 
+let hashResolver = null;
+if (manifest.hashConf) {
+  const hashes = await import(pathToFileURL(`${exportDir}/${manifest.hashConf}`));
+  hashResolver = new storeys.Resolver(hashes.default);
+  await hashResolver.load();
+  engine.useHashResolver(hashResolver);
+}
+
 const rendered = {};
 for (const page of pages) {
   rendered[page.key] = await engine.render(page.name, page.context);
+}
+if (hashResolver) {
+  try {
+    await hashResolver.resolve('no/such/hash/');
+    rendered.__unknownHash = 'matched';
+  } catch (err) {
+    rendered.__unknownHash = err.name;
+  }
 }
 process.stdout.write(JSON.stringify(rendered));

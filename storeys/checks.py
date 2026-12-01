@@ -1,5 +1,7 @@
 """Django checks for ``STOREYS``."""
 
+from importlib import import_module
+
 from django.apps import apps
 from django.core.checks import Error, Tags, Warning, register
 
@@ -22,6 +24,16 @@ def check_config(app_configs, **kwargs):
                 Warning(
                     f"STOREYS['APPS'] lists {label!r}, which is not an installed app.",
                     id="storeys.W001",
+                )
+            )
+    if config["HASHCONF"]:
+        try:
+            import_module(config["HASHCONF"])
+        except ImportError:
+            warnings.append(
+                Warning(
+                    f"STOREYS['HASHCONF'] {config['HASHCONF']!r} could not be imported.",
+                    id="storeys.W002",
                 )
             )
     return warnings

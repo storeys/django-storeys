@@ -19,6 +19,7 @@ INSTALLED_APPS = [
     "storeys",
     "tests.sample.app",
     "tests.sample.receipts",
+    "tests.sample.notes",
     "tests.sample.hidden",
 ]
 
@@ -40,7 +41,7 @@ DATABASES = {
 }
 
 STOREYS = {
-    "APPS": ["app", "receipts"],
+    "APPS": ["app", "receipts", "notes"],
     "VIEWS": [],
-    "HASH_ROUTES": True,
+    "HASHCONF": "tests.sample.hashes.urls",
 }

@@ -29,8 +29,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: storeys/storeys
-          # storeys vONE rewrite (PR 6). Not merged, so the parity test pins the commit.
-          ref: 08e760f8bc8a474b1ee5c66ee1074b417e90df69
+          # storeys vONE rewrite (PR 6), including hash routes and the offline worker.
+          ref: c58d5ad8f5888757f00b798f64ea9763a632462e
           path: .storeys
 
       - name: Install storeys

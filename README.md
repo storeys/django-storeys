@@ -53,9 +53,9 @@ TEMPLATES = [
 ]
 
 STOREYS = {
-    "APPS": ["app", "receipts"],
+    "APPS": ["app", "receipts", "notes"],
     "VIEWS": [],
-    "HASH_ROUTES": True,
+    "HASHCONF": "notes.hashes",
 }
 ```
 
@@ -65,6 +65,7 @@ Templates are Jinja2, shared by both sides:
 
 ```jinja
 <a href="{{ url('receipts:detail', pk=receipt.id) }}">{{ receipt.title }}</a>
+<a href="{{ hashurl('notes:note', pk=receipt.id) }}">Note</a>
 <link rel="stylesheet" href="{{ static('app/app.css') }}">
 {{ csrf_input() }}
 ```
@@ -94,22 +95,41 @@ The default output directory is `BASE_DIR/storeys_export`. The command writes:
 
 | Path | What it is |
 | --- | --- |
-| `urls.js` and `<app>/urls.js` | ES modules. `include()` of a Python module is `() => import('./<app>/urls.js')`. |
+| `urls.js` and `<app>/urls.js` | Path ES modules. `include()` of a Python module is `() => import('./<app>/urls.js')`. |
+| `hashes.js` | `ROOT_HASHCONF`, same module shape, when `STOREYS["HASHCONF"]` is set. |
 | `<app>/templates/...` | The app's Jinja2 templates, laid out for storeys' app-directories loader. |
 | `static/...` | Static files from those apps, via Django's app-directories finder. |
-| `routing.js` | `export const hashRoutes`. |
-| `manifest.json` | Routes, gaps, and the file list. The next run deletes files that disappeared from this list. |
+| `manifest.json` | Routes, the `registerCache` list, and the file list. The next run deletes files that disappeared from this list. |
 | `compiled.js` | Only with `--precompile`. |
 
 ## Hash routes
 
-`HASH_ROUTES` defaults to true. The 2016 project treated the hash fragment as meaningful, and that decision stands, so the export records it.
+`STOREYS["HASHCONF"]` names a Django URLconf. It is walked with the same allow-list as the path conf and written as `hashes.js`, which the page loads as `ROOT_HASHCONF`. `include()`, `appName`, converters, and `re_path()` are the same as on the path side. A fragment `TemplateView` has to set `storeys_target`; storeys swaps that element and leaves the rest of the page. A hash that matches nothing stays an in-page anchor.
 
-storeys vONE does not read the flag. `browser.js` resolves `location.pathname` and leaves `href="#..."` to the browser. `routing.js` is the seam: when the client grows a hash mode, it can branch on this export without a new Django setting.
+`hashurl()` reverses a name in that conf to `#note/1/`.
+
+```js
+import hashes from './hashes.js';
+
+configure({
+  ROOT_URLCONF: urlpatterns,
+  ROOT_HASHCONF: hashes,
+});
+```
 
 ## Offline
 
-Offline desktop is not built here. The export directory is the packaged tree a later file app can point `readSource` at, and `compiled.js` is the precompiled map storeys already knows how to render without `new Function`. `--precompile` shells out to Node and nunjucks, the same call as `storeys/template/precompile.js`. It needs `STOREYS["JS"]` or `STOREYS_JS` pointing at a storeys checkout. There is no service worker, cache, or outbox.
+The export directory is the shell a page can precache. `manifest.registerCache` lists every `.html`, `.js`, `.mjs`, and `.css` file in that tree — the suffixes `storeys/offline/worker.js` treats as cache-first. The page resolves them and passes them to `registerCache`:
+
+```js
+const manifest = await fetch(new URL('./manifest.json', exportBase)).then((res) => res.json());
+await registerCache({
+  script: new URL('./sw.js', exportBase).href,
+  urls: manifest.registerCache.map((path) => new URL(path, exportBase).href),
+});
+```
+
+`--precompile` adds `compiled.js` to that list. It shells out to Node and nunjucks, the same call as `storeys/template/precompile.js`, and needs `STOREYS["JS"]` or `STOREYS_JS` pointing at a storeys checkout. This package does not register the worker or queue writes. `OfflineData` and `WriteQueue` stay in the client.
 
 ## Tests
 
@@ -117,7 +137,7 @@ Offline desktop is not built here. The export directory is the packaged tree a l
 python -m django test tests --settings=tests.settings
 ```
 
-Set `STOREYS_JS` to a storeys vONE checkout (`npm install` there first) to also render the sample pages in storeys and compare them with Django's Jinja2 backend. The workflow pins storeys commit `08e760f8bc8a474b1ee5c66ee1074b417e90df69`.
+Set `STOREYS_JS` to a storeys vONE checkout (`npm install` there first) to also render the sample pages in storeys and compare them with Django's Jinja2 backend, including `hashurl()` and an unknown fragment. The workflow pins storeys commit `c58d5ad8f5888757f00b798f64ea9763a632462e`.
 
 ## License
 

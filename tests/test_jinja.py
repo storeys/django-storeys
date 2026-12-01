@@ -9,10 +9,11 @@ from pathlib import Path
 from django.conf import settings
 from django.template.loader import render_to_string
 from django.test import SimpleTestCase, override_settings
-from django.urls import reverse
+from django.urls import NoReverseMatch, Resolver404, resolve, reverse
 
 from storeys.collect import write_export
 from storeys.export import export_routes
+from storeys.jinja2 import hashurl
 
 RECEIPTS = [
     {"id": 1, "title": "Coffee", "amount": "4.50", "month": "2026-11"},
@@ -56,6 +57,22 @@ class JinjaTests(SimpleTestCase):
         self.assertIn('value="tok123"', detail)
         self.assertIn('name="csrfmiddlewaretoken"', detail)
         self.assertIn('action="/receipts/1/"', detail)
+        self.assertIn('href="#note/1/"', detail)
+        self.assertIn('href="#tag/coffee/"', detail)
+        self.assertIn('href="#legacy/2026/"', detail)
+
+    def test_hashurl_matrix(self):
+        self.assertEqual(hashurl("notes:note", pk=1), "#note/1/")
+        self.assertEqual(hashurl("notes:tag", slug="coffee"), "#tag/coffee/")
+        self.assertEqual(hashurl("notes:legacy", code="2026"), "#legacy/2026/")
+        match = resolve("/note/1/", urlconf=settings.STOREYS["HASHCONF"])
+        self.assertEqual(match.namespace, "notes")
+        self.assertEqual(match.url_name, "note")
+        self.assertEqual(match.kwargs["pk"], 1)
+        with self.assertRaises(NoReverseMatch):
+            hashurl("notes:missing")
+        with self.assertRaises(Resolver404):
+            resolve("/no/such/hash/", urlconf=settings.STOREYS["HASHCONF"])
 
     def test_csrf_attribute_escapes_like_storeys(self):
         html = django_html("receipts/detail.html", {"receipt": RECEIPTS[0], "csrf_token": 'a&b"c'})
@@ -79,13 +96,15 @@ class ParityTests(SimpleTestCase):
             django = django_html(page["name"], page["context"])
             self.assertEqual(django, norm(rendered[page["key"]]), page["key"])
             self.assertEqual(django, norm(compiled[page["key"]]), page["key"] + " compiled")
+        self.assertEqual(rendered["__unknownHash"], "Resolver404")
+        self.assertEqual(compiled["__unknownHash"], "Resolver404")
 
 
 def _storeys():
     return {
         "APPS": list(settings.STOREYS["APPS"]),
         "VIEWS": list(settings.STOREYS["VIEWS"]),
-        "HASH_ROUTES": settings.STOREYS["HASH_ROUTES"],
+        "HASHCONF": settings.STOREYS["HASHCONF"],
     }
 
 

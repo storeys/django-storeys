@@ -8,9 +8,11 @@ when both sides are given the same token; see the parity test.
 from django.middleware.csrf import get_token
 from django.template.backends.jinja2 import Jinja2
 from django.templatetags.static import static
-from django.urls import reverse
+from django.urls import NoReverseMatch, reverse
 from jinja2 import Environment, pass_context
 from markupsafe import Markup
+
+from storeys.conf import get_config
 
 
 class StoreysJinja2(Jinja2):
@@ -29,6 +31,7 @@ def environment(**options):
     env.globals.update(
         {
             "url": url,
+            "hashurl": hashurl,
             "static": static_url,
             "csrf_input": csrf_input,
             "None": None,
@@ -42,6 +45,15 @@ def environment(**options):
 
 def url(viewname, *args, **kwargs):
     return reverse(viewname, args=args, kwargs=kwargs)
+
+
+def hashurl(viewname, *args, **kwargs):
+    """Reverse a ``ROOT_HASHCONF`` name to ``#note/1/``, the form storeys uses."""
+    module = get_config()["HASHCONF"]
+    if not module:
+        raise NoReverseMatch("hashurl() needs STOREYS['HASHCONF'].")
+    path = reverse(viewname, urlconf=module, args=args, kwargs=kwargs)
+    return "#" + path.lstrip("/")
 
 
 def static_url(path):

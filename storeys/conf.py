@@ -10,7 +10,7 @@ from pathlib import Path
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
-_KEYS = {"APPS", "VIEWS", "OUTPUT", "HASH_ROUTES", "IMPORT", "JS"}
+_KEYS = {"APPS", "VIEWS", "OUTPUT", "HASHCONF", "IMPORT", "JS"}
 
 
 class StoreysConfigError(ImproperlyConfigured):
@@ -35,7 +35,7 @@ def get_config():
         "APPS": _strings(raw, "APPS"),
         "VIEWS": _strings(raw, "VIEWS"),
         "OUTPUT": _output(raw.get("OUTPUT")),
-        "HASH_ROUTES": _flag(raw.get("HASH_ROUTES", True)),
+        "HASHCONF": _hashconf(raw.get("HASHCONF")),
         "IMPORT": _import_from(raw.get("IMPORT", "storeys")),
         "JS": None if js in (None, "") else Path(js),
     }
@@ -50,9 +50,11 @@ def _strings(raw, key):
     return list(value)
 
 
-def _flag(value):
-    if not isinstance(value, bool):
-        raise StoreysConfigError("STOREYS['HASH_ROUTES'] must be true or false.")
+def _hashconf(value):
+    if value in (None, ""):
+        return None
+    if not isinstance(value, str):
+        raise StoreysConfigError("STOREYS['HASHCONF'] must be a URLconf module path.")
     return value
 
 

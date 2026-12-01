@@ -27,7 +27,6 @@ _RESERVED = {
     "default",
     "export",
     "function",
-    "hashRoutes",
     "import",
     "include",
     "let",
@@ -93,12 +92,12 @@ class Include:
 class Project:
     root: Module
     modules: dict
-    hash_routes: bool
     import_from: str
     app_labels: list
     notes: list
     gaps: list
     routes: list
+    hash_root: Module | None
     labels: set = field(default_factory=set)
 
 
@@ -112,18 +111,58 @@ def export_routes(resolver=None, *, config=None):
     project = Project(
         root=root,
         modules={key: root},
-        hash_routes=config["HASH_ROUTES"],
         import_from=config["IMPORT"],
         app_labels=[],
         notes=[],
         gaps=[],
         routes=[],
+        hash_root=None,
     )
     label = _app_label(key) if key != "<root>" else None
-    _fill(resolver, root, project, config, (), label, set())
+    _fill(resolver, root, project, config, (), label, set(), fragment=False)
+    project.hash_root = _export_hash(project, config)
+    if project.hash_root is not None:
+        _require_fragment_targets(project.hash_root, project, ())
     project.app_labels = _ordered_labels(project, config)
     _reject_path_collisions(project)
     return project
+
+
+def _export_hash(project, config):
+    module_name = config["HASHCONF"]
+    if not module_name:
+        return None
+    resolver = get_resolver(module_name)
+    key = _module_name(resolver) or "<hash>"
+    if key in project.modules:
+        raise ExportError(f"STOREYS['HASHCONF'] {module_name} is already exported as a path URLconf.")
+    module = Module(key=key, path="hashes.js", app_name=_module_app_name(resolver), is_root=True)
+    project.modules[key] = module
+    _fill(resolver, module, project, config, (), _app_label(key), set(), fragment=True)
+    return module
+
+
+def _require_fragment_targets(module, project, namespaces):
+    """A hash view replaces only its target. Without one, storeys would replace the page."""
+    if module is None:
+        return
+    for entry in module.entries:
+        if isinstance(entry, Include):
+            child_ns = (*namespaces, entry.namespace) if entry.namespace else namespaces
+            _require_fragment_targets(entry.inline or entry.module, project, child_ns)
+            continue
+        full = ":".join((*namespaces, entry.name))
+        view = entry.view
+        if view.style == "redirect":
+            raise ExportError(f"{full} is a hash route and cannot be a redirect.")
+        if view.style == "template" and not view.target:
+            raise ExportError(
+                f"{full} is a hash fragment view and must set storeys_target so it does not replace the page."
+            )
+        if view.style == "module":
+            note = f"{full} is a hash view; its JavaScript view must set target."
+            if note not in project.notes:
+                project.notes.append(note)
 
 
 def _load_views(paths):
@@ -136,7 +175,7 @@ def _load_views(paths):
     return loaded
 
 
-def _fill(resolver, module, project, config, namespaces, urlconf_label, stack):
+def _fill(resolver, module, project, config, namespaces, urlconf_label, stack, *, fragment):
     if module.key in stack:
         raise ExportError(f"{module.key} includes itself.")
     if module.filled:
@@ -146,16 +185,16 @@ def _fill(resolver, module, project, config, namespaces, urlconf_label, stack):
     try:
         for entry in resolver.url_patterns:
             if isinstance(entry, URLResolver):
-                _consume_include(entry, module, project, config, namespaces, urlconf_label, stack)
+                _consume_include(entry, module, project, config, namespaces, urlconf_label, stack, fragment=fragment)
             elif isinstance(entry, URLPattern):
-                _consume_pattern(entry, module, project, config, namespaces, urlconf_label)
+                _consume_pattern(entry, module, project, config, namespaces, urlconf_label, fragment=fragment)
             else:
                 raise ExportError(f"Can't export URL entry type {type(entry).__name__}.")
     finally:
         stack.remove(module.key)
 
 
-def _consume_include(entry, module, project, config, namespaces, urlconf_label, stack):
+def _consume_include(entry, module, project, config, namespaces, urlconf_label, stack, *, fragment):
     if isinstance(entry.pattern, LocalePrefixPattern):
         raise ExportError("i18n_patterns can't be exported. storeys has no language prefix.")
     child_namespaces = (*namespaces, entry.namespace) if entry.namespace else namespaces
@@ -171,7 +210,7 @@ def _consume_include(entry, module, project, config, namespaces, urlconf_label, 
             idents=module.idents,
             view_exports=module.view_exports,
         )
-        _fill(entry, inline, project, config, child_namespaces, child_label, stack)
+        _fill(entry, inline, project, config, child_namespaces, child_label, stack, fragment=fragment)
         if not inline.entries:
             return
         kind, route, custom = _pattern_source(entry.pattern)
@@ -188,7 +227,7 @@ def _consume_include(entry, module, project, config, namespaces, urlconf_label, 
             app_name=entry.app_name,
         )
     child = project.modules[child_key]
-    _fill(entry, child, project, config, child_namespaces, child_label, stack)
+    _fill(entry, child, project, config, child_namespaces, child_label, stack, fragment=fragment)
     if not child.entries:
         project.modules.pop(child_key, None)
         return
@@ -198,7 +237,7 @@ def _consume_include(entry, module, project, config, namespaces, urlconf_label, 
     _note_include_defaults(project, entry, route)
 
 
-def _consume_pattern(entry, module, project, config, namespaces, urlconf_label):
+def _consume_pattern(entry, module, project, config, namespaces, urlconf_label, *, fragment):
     candidates = _candidates(entry.callback)
     described = str(entry.pattern)
     full = ":".join((*namespaces, entry.name)) if entry.name else ""
@@ -233,6 +272,7 @@ def _consume_pattern(entry, module, project, config, namespaces, urlconf_label):
         "route": route,
         "module": module.path,
         "loginRequired": view.login_required,
+        "hash": fragment,
     }
     if view.template_name:
         record["template"] = view.template_name
