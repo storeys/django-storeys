@@ -29,8 +29,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: storeys/storeys
-          # storeys vONE rewrite (PR 6), including hash routes and the offline worker.
-          ref: c58d5ad8f5888757f00b798f64ea9763a632462e
+          # storeys vONE rewrite (PR 6). Same commit abapanda-htmlapp uses.
+          ref: 866accd62b9c4c9e64a2213314d2db5e1c674394
           path: .storeys
 
       - name: Install storeys

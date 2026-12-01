@@ -146,11 +146,12 @@ The export directory is the shell a page can precache. `manifest.registerCache` 
 const manifest = await fetch(new URL('./manifest.json', exportBase)).then((res) => res.json());
 await registerCache({
   script: new URL('./sw.js', exportBase).href,
+  identity: user.id,
   urls: manifest.registerCache.map((path) => new URL(path, exportBase).href),
 });
 ```
 
-`--precompile` adds `compiled.js` to that list. It shells out to Node and nunjucks, the same call as `storeys/template/precompile.js`, and needs `STOREYS["JS"]` or `STOREYS_JS` pointing at a storeys checkout. This package does not register the worker or queue writes. `OfflineData` and `WriteQueue` stay in the client.
+`--precompile` adds `compiled.js` to that list. It shells out to Node and nunjucks, the same call as `storeys/template/precompile.js`, and needs `STOREYS["JS"]` or `STOREYS_JS` pointing at a storeys checkout. `registerCache` requires an `identity` (a user id, or an explicit logged-out id such as `'anonymous'`). This package does not register the worker, choose that id, or queue writes. `OfflineData` and `WriteQueue` stay in the client. A `RequestError` from building a request is not queued; only a `NetworkError` from `fetch` is.
 
 ## Tests
 
@@ -158,7 +159,7 @@ await registerCache({
 python -m django test tests --settings=tests.settings
 ```
 
-Set `STOREYS_JS` to a storeys vONE checkout (`npm install` there first) to also render the sample pages in storeys and compare them with Django's Jinja2 backend, including `hashurl()` and an unknown fragment. The workflow pins storeys commit `c58d5ad8f5888757f00b798f64ea9763a632462e`.
+Set `STOREYS_JS` to a storeys vONE checkout (`npm install` there first) to also render the sample pages in storeys and compare them with Django's Jinja2 backend, including `hashurl()` and an unknown fragment. The workflow pins storeys commit `866accd62b9c4c9e64a2213314d2db5e1c674394`.
 
 ## License
 
