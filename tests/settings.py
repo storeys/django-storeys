@@ -20,6 +20,7 @@ INSTALLED_APPS = [
     "tests.sample.app",
     "tests.sample.receipts",
     "tests.sample.notes",
+    "tests.sample.behavior",
     "tests.sample.hidden",
 ]
 

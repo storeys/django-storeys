@@ -82,7 +82,28 @@ Templates are Jinja2, shared by both sides:
 
 `LoginRequiredMixin` and `storeys_login_required = True` wrap the browser view in `loginRequired()`. That is a navigation hint. The server still checks.
 
-A `TemplateView` becomes `TemplateView.asView({ templateName })`. `storeys_target` is copied to `target`. Any other view is referenced as `views.<ClassName>` from a `views.js` next to that module. django-storeys does not write `views.js`, and a later run will not delete it.
+A plain `TemplateView` becomes `TemplateView.asView({ templateName })`. `storeys_target` is copied to `target`. A plain `RedirectView` becomes `RedirectView.asView({ url, patternName, permanent })`. `LoginRequiredMixin` with Django's default login redirect becomes `loginRequired()`.
+
+A subclass that replaces request or context behavior is refused. That includes `get`, `post`, `dispatch`, `get_context_data`, `get_template_names`, `render_to_response`, `get_redirect_url`, and the same methods inherited from a mixin or an intermediate base, plus `extra_context`, `content_type`, `query_string`, `preserve_request`, and URL `kwargs` defaults. The error names the view and the method or attribute. Opt in by setting `storeys_js` to a module specifier, or `STOREYS["JS_VIEWS"]` to a map of dotted path to specifier. The export then imports that module and uses its export of the same name. django-storeys does not write the module, and a later run will not delete it.
+
+```python
+class ReceiptList(TemplateView):
+    template_name = "receipts/list.html"
+    storeys_js = "./views.js"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["receipts"] = self.get_queryset()
+        return context
+```
+
+```js
+import * as views from './views.js';
+
+export default [
+  path('', views.ReceiptList, 'list'),
+];
+```
 
 Routes in the project `ROOT_URLCONF` are not covered by `APPS`, because that module is not an installed app. Put page routes in an app URLconf, or list the view in `VIEWS`.
 

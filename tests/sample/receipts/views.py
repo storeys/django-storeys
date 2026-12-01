@@ -22,3 +22,4 @@ def api_receipts(request):
 
 
 api_receipts.storeys_login_required = True
+api_receipts.storeys_js = "./views.js"

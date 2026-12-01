@@ -10,7 +10,7 @@ from pathlib import Path
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
-_KEYS = {"APPS", "VIEWS", "OUTPUT", "HASHCONF", "IMPORT", "JS"}
+_KEYS = {"APPS", "VIEWS", "OUTPUT", "HASHCONF", "IMPORT", "JS", "JS_VIEWS"}
 
 
 class StoreysConfigError(ImproperlyConfigured):
@@ -38,6 +38,7 @@ def get_config():
         "HASHCONF": _hashconf(raw.get("HASHCONF")),
         "IMPORT": _import_from(raw.get("IMPORT", "storeys")),
         "JS": None if js in (None, "") else Path(js),
+        "JS_VIEWS": _js_views(raw.get("JS_VIEWS", {})),
     }
 
 
@@ -56,6 +57,23 @@ def _hashconf(value):
     if not isinstance(value, str):
         raise StoreysConfigError("STOREYS['HASHCONF'] must be a URLconf module path.")
     return value
+
+
+def _js_views(value):
+    if value in (None, {}):
+        return {}
+    if not isinstance(value, dict):
+        raise StoreysConfigError(
+            "STOREYS['JS_VIEWS'] must map a dotted view path to a JavaScript module specifier."
+        )
+    cleaned = {}
+    for key, spec in value.items():
+        if not isinstance(key, str) or not key or not isinstance(spec, str) or not spec.strip():
+            raise StoreysConfigError(
+                "STOREYS['JS_VIEWS'] must map a dotted view path to a JavaScript module specifier."
+            )
+        cleaned[key] = spec
+    return cleaned
 
 
 def _import_from(value):

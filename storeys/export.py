@@ -11,10 +11,11 @@ import re
 from dataclasses import dataclass, field
 
 from django.apps import apps
+from django.template.response import TemplateResponse
 from django.urls import get_resolver
 from django.urls.resolvers import LocalePrefixPattern, RegexPattern, RoutePattern, URLPattern, URLResolver
 from django.utils.module_loading import import_string
-from django.views.generic import RedirectView, TemplateView
+from django.views.generic import RedirectView, TemplateView, View
 
 from storeys.conf import get_config
 
@@ -56,7 +57,8 @@ class ViewSpec:
     pattern_name: str | None = None
     permanent: bool = False
     export_name: str | None = None
-    copies_query: bool = False
+    js_module: str | None = None
+    import_alias: str | None = None
 
 
 @dataclass
@@ -75,7 +77,8 @@ class Module:
     is_root: bool = False
     entries: list = field(default_factory=list)
     idents: set = field(default_factory=set)
-    view_exports: list = field(default_factory=list)
+    view_exports: dict = field(default_factory=dict)
+    js_aliases: dict = field(default_factory=dict)
     filled: bool = False
 
 
@@ -99,6 +102,7 @@ class Project:
     routes: list
     hash_root: Module | None
     labels: set = field(default_factory=set)
+    errors: list = field(default_factory=list)
 
 
 def export_routes(resolver=None, *, config=None):
@@ -125,6 +129,8 @@ def export_routes(resolver=None, *, config=None):
         _require_fragment_targets(project.hash_root, project, ())
     project.app_labels = _ordered_labels(project, config)
     _reject_path_collisions(project)
+    if project.errors:
+        raise ExportError("\n".join(project.errors))
     return project
 
 
@@ -209,6 +215,7 @@ def _consume_include(entry, module, project, config, namespaces, urlconf_label, 
             app_name=entry.app_name,
             idents=module.idents,
             view_exports=module.view_exports,
+            js_aliases=module.js_aliases,
         )
         _fill(entry, inline, project, config, child_namespaces, child_label, stack, fragment=fragment)
         if not inline.entries:
@@ -257,12 +264,16 @@ def _consume_pattern(entry, module, project, config, namespaces, urlconf_label, 
         project.notes.append(f"skipped unnamed pattern {described}")
         return
     kind, route, custom = _pattern_source(entry.pattern)
-    view = _view_spec(entry, candidates, module)
+    try:
+        view = _view_spec(entry, candidates, module, full or entry.name, config)
+    except ExportError as exc:
+        project.errors.append(str(exc))
+        return
     module.entries.append(Pattern(kind=kind, route=route, name=entry.name, view=view))
-    if view.style == "module" and view.export_name not in module.view_exports:
-        module.view_exports.append(view.export_name)
-    if view.copies_query:
-        project.gaps.append(f"{full} sets query_string; storeys RedirectView does not copy the query.")
+    if view.style == "module":
+        names = module.view_exports.setdefault(view.js_module, [])
+        if view.export_name not in names:
+            names.append(view.export_name)
     label = _owning_label(candidates)
     if label:
         project.labels.add(label)
@@ -284,18 +295,23 @@ def _consume_pattern(entry, module, project, config, namespaces, urlconf_label, 
             f"{full} uses converter {', '.join(custom)}; emitted as re_path, so captured values are strings."
         )
     if entry.default_args:
-        project.gaps.append(
-            f"{full} has URL defaults {sorted(entry.default_args)}; storeys does not apply them."
+        project.errors.append(
+            f"{full} passes URL defaults {sorted(entry.default_args)}; storeys path() does not apply them."
         )
 
 
-def _view_spec(entry, candidates, module):
+def _view_spec(entry, candidates, module, url_name, config):
     view_class = next((obj for obj in candidates if inspect.isclass(obj)), None)
     login_required = _login_required(candidates)
-    if view_class is not None and issubclass(view_class, RedirectView):
+    js_module = _js_module(candidates, view_class, config)
+    if js_module:
+        return _module_spec(entry, candidates, view_class, module, login_required, js_module)
+    initkwargs = _initkwargs(candidates)
+    problems = _behavior_problems(view_class, initkwargs) if view_class is not None else []
+    if view_class is not None and issubclass(view_class, RedirectView) and not problems:
         return _redirect_spec(entry, candidates, view_class, module, login_required)
-    if view_class is not None and issubclass(view_class, TemplateView):
-        template_name = _template_name(candidates, view_class, entry.name)
+    if view_class is not None and issubclass(view_class, TemplateView) and not problems:
+        template_name = _template_name(candidates, view_class, url_name)
         target = _option(candidates, view_class, "storeys_target")
         return ViewSpec(
             style="template",
@@ -304,13 +320,32 @@ def _view_spec(entry, candidates, module):
             template_name=template_name,
             target=target or None,
         )
+    who = _view_label(view_class, candidates)
+    export_name = view_class.__name__ if view_class is not None else _export_name(candidates, None, url_name)
+    if problems:
+        listed = ", ".join(problems)
+        raise ExportError(
+            f"{url_name} ({who}) overrides {listed}. "
+            f"A storeys TemplateView or RedirectView would drop that behavior. "
+            f"Set storeys_js to a module that exports {export_name}, "
+            f"or map the view in STOREYS['JS_VIEWS']."
+        )
+    raise ExportError(
+        f"{url_name} ({who}) is not a plain TemplateView or RedirectView. "
+        f"Set storeys_js to a module that exports {export_name}, "
+        f"or map the view in STOREYS['JS_VIEWS']."
+    )
+
+
+def _module_spec(entry, candidates, view_class, module, login_required, js_module):
     export_name = _export_name(candidates, view_class, entry.name)
-    const = _ident(entry.name, module.idents) if login_required else None
     return ViewSpec(
         style="module",
         login_required=login_required,
-        const=const,
+        const=_ident(entry.name, module.idents) if login_required else None,
         export_name=export_name,
+        js_module=js_module,
+        import_alias=_js_alias(module, js_module),
     )
 
 
@@ -318,7 +353,6 @@ def _redirect_spec(entry, candidates, view_class, module, login_required):
     url = _option(candidates, view_class, "url")
     pattern_name = _option(candidates, view_class, "pattern_name")
     permanent = bool(_option(candidates, view_class, "permanent") or False)
-    query_string = bool(_option(candidates, view_class, "query_string") or False)
     if not url and not pattern_name:
         raise ExportError(f"{entry.name} is a RedirectView with no url or pattern_name.")
     return ViewSpec(
@@ -328,8 +362,197 @@ def _redirect_spec(entry, candidates, view_class, module, login_required):
         redirect_url=url or None,
         pattern_name=pattern_name or None,
         permanent=permanent,
-        copies_query=query_string,
     )
+
+
+# Methods a generated TemplateView or RedirectView would ignore if a subclass replaced them.
+# Values are the classes that already implement that method for the stock view.
+_TEMPLATE_METHODS = {
+    "setup": "django.views.generic.base.View",
+    "dispatch": "django.views.generic.base.View",
+    "http_method_not_allowed": "django.views.generic.base.View",
+    "options": "django.views.generic.base.View",
+    "get": "django.views.generic.base.TemplateView",
+    "get_context_data": "django.views.generic.base.ContextMixin",
+    "get_template_names": "django.views.generic.base.TemplateResponseMixin",
+    "render_to_response": "django.views.generic.base.TemplateResponseMixin",
+    "get_login_url": "django.contrib.auth.mixins.AccessMixin",
+    "get_permission_denied_message": "django.contrib.auth.mixins.AccessMixin",
+    "get_redirect_field_name": "django.contrib.auth.mixins.AccessMixin",
+    "handle_no_permission": "django.contrib.auth.mixins.AccessMixin",
+}
+_REDIRECT_METHODS = {
+    "setup": "django.views.generic.base.View",
+    "dispatch": "django.views.generic.base.View",
+    "http_method_not_allowed": "django.views.generic.base.View",
+    "get": "django.views.generic.base.RedirectView",
+    "head": "django.views.generic.base.RedirectView",
+    "post": "django.views.generic.base.RedirectView",
+    "put": "django.views.generic.base.RedirectView",
+    "patch": "django.views.generic.base.RedirectView",
+    "delete": "django.views.generic.base.RedirectView",
+    "options": "django.views.generic.base.RedirectView",
+    "get_redirect_url": "django.views.generic.base.RedirectView",
+    "get_login_url": "django.contrib.auth.mixins.AccessMixin",
+    "get_permission_denied_message": "django.contrib.auth.mixins.AccessMixin",
+    "get_redirect_field_name": "django.contrib.auth.mixins.AccessMixin",
+    "handle_no_permission": "django.contrib.auth.mixins.AccessMixin",
+}
+_OWN_METHODS = (
+    "setup", "dispatch", "http_method_not_allowed", "options", "trace",
+    "get", "post", "put", "patch", "delete", "head",
+    "get_context_data", "get_template_names", "render_to_response", "get_redirect_url",
+    "get_login_url", "get_permission_denied_message", "get_redirect_field_name", "handle_no_permission",
+)
+_LOGIN_DISPATCH = "django.contrib.auth.mixins.LoginRequiredMixin"
+
+
+def _behavior_problems(view_class, initkwargs):
+    redirect = issubclass(view_class, RedirectView)
+    stock = _REDIRECT_METHODS if redirect else _TEMPLATE_METHODS
+    problems = []
+    for name in _OWN_METHODS:
+        if name in initkwargs:
+            problems.append(f"{name} (as_view {name}=...)")
+            continue
+        owner = _defined_on(view_class, name)
+        if owner is None:
+            continue
+        ident = _owner(owner)
+        if stock.get(name) == ident:
+            continue
+        if name == "dispatch" and ident == _LOGIN_DISPATCH:
+            continue
+        problems.append(f"{name} ({ident})")
+    problems.extend(_attribute_problems(view_class, initkwargs, redirect))
+    return problems
+
+
+def _attribute_problems(view_class, initkwargs, redirect):
+    problems = []
+    owner = _owner(view_class)
+    if not redirect:
+        extra = _attr(view_class, initkwargs, "extra_context")
+        if extra not in (None, {}):
+            problems.append(f"extra_context ({owner})")
+        if _attr(view_class, initkwargs, "template_engine") not in (None, ""):
+            problems.append(f"template_engine ({owner})")
+        if _attr(view_class, initkwargs, "content_type") not in (None, ""):
+            problems.append(f"content_type ({owner})")
+        response_class = _attr(view_class, initkwargs, "response_class")
+        if response_class is not None and response_class is not TemplateResponse:
+            problems.append(f"response_class ({owner})")
+    else:
+        if _attr(view_class, initkwargs, "query_string"):
+            problems.append(f"query_string ({owner})")
+        if _attr(view_class, initkwargs, "preserve_request"):
+            problems.append(f"preserve_request ({owner})")
+        url = _attr(view_class, initkwargs, "url")
+        if isinstance(url, str) and "%" in url:
+            problems.append(f"url ({owner})")
+    methods = _attr(view_class, initkwargs, "http_method_names")
+    if methods is not None and list(methods) != list(View.http_method_names):
+        problems.append(f"http_method_names ({owner})")
+    if _uses_access_mixin(view_class):
+        if _attr(view_class, initkwargs, "login_url") not in (None, ""):
+            problems.append(f"login_url ({owner})")
+        if _attr(view_class, initkwargs, "raise_exception"):
+            problems.append(f"raise_exception ({owner})")
+        field = _attr(view_class, initkwargs, "redirect_field_name")
+        if field not in (None, "next"):
+            problems.append(f"redirect_field_name ({owner})")
+    return problems
+
+
+def _attr(view_class, initkwargs, name):
+    if name in initkwargs:
+        return initkwargs[name]
+    return getattr(view_class, name, None)
+
+
+def _defined_on(cls, name):
+    for klass in cls.mro():
+        if name in klass.__dict__:
+            return klass
+    return None
+
+
+def _owner(cls):
+    return f"{cls.__module__}.{cls.__qualname__}"
+
+
+def _uses_access_mixin(cls):
+    return any(
+        f"{item.__module__}.{item.__name__}" == "django.contrib.auth.mixins.AccessMixin"
+        for item in cls.mro()
+    )
+
+
+def _js_module(candidates, view_class, config):
+    initkwargs = _initkwargs(candidates)
+    if "storeys_js" in initkwargs:
+        return _specifier(initkwargs["storeys_js"])
+    if view_class is not None:
+        for cls in view_class.mro():
+            if "storeys_js" in cls.__dict__:
+                return _specifier(cls.__dict__["storeys_js"])
+    else:
+        func = _unwrapped_function(candidates)
+        if func is not None and "storeys_js" in getattr(func, "__dict__", {}):
+            return _specifier(func.storeys_js)
+    for key in _dotted_keys(view_class, candidates):
+        spec = config.get("JS_VIEWS", {}).get(key)
+        if spec:
+            return _specifier(spec)
+    return None
+
+
+def _specifier(value):
+    if not isinstance(value, str) or not value.strip():
+        raise ExportError("storeys_js must be a non-empty module specifier.")
+    return value
+
+
+def _dotted_keys(view_class, candidates):
+    keys = []
+    if view_class is not None:
+        keys.append(f"{view_class.__module__}.{view_class.__qualname__}")
+    func = _unwrapped_function(candidates)
+    if func is not None and not inspect.isclass(func):
+        module = getattr(func, "__module__", None)
+        qualname = getattr(func, "__qualname__", None)
+        name = getattr(func, "__name__", None)
+        if module and qualname:
+            keys.append(f"{module}.{qualname}")
+        if module and name:
+            keys.append(f"{module}.{name}")
+    return keys
+
+
+def _js_alias(module, specifier):
+    existing = module.js_aliases.get(specifier)
+    if existing:
+        return existing
+    alias = "views" if not module.js_aliases else f"views_{len(module.js_aliases) + 1}"
+    module.js_aliases[specifier] = alias
+    return alias
+
+
+def _initkwargs(candidates):
+    for obj in candidates:
+        value = getattr(obj, "view_initkwargs", None)
+        if isinstance(value, dict):
+            return value
+    return {}
+
+
+def _view_label(view_class, candidates):
+    if view_class is not None:
+        return _owner(view_class)
+    func = _unwrapped_function(candidates)
+    module = getattr(func, "__module__", "?")
+    qualname = getattr(func, "__qualname__", None) or getattr(func, "__name__", "?")
+    return f"{module}.{qualname}"
 
 
 def _template_name(candidates, view_class, url_name):
@@ -490,8 +713,9 @@ def _note_custom(project, label, custom):
 
 def _note_include_defaults(project, entry, route):
     if entry.default_kwargs:
-        project.gaps.append(
-            f"include {route!r} has extra keyword arguments; storeys does not pass them."
+        project.errors.append(
+            f"include {route!r} passes URL defaults {sorted(entry.default_kwargs)}; "
+            "storeys include() does not apply them."
         )
 
 

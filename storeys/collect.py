@@ -76,11 +76,10 @@ def _register_cache(written):
 def _view_modules(project):
     found = []
     for module in project.modules.values():
-        if module.key.startswith("<inline:") or not module.view_exports:
+        if module.key.startswith("<inline:"):
             continue
-        parent = Path(module.path).parent
-        relative = "views.js" if str(parent) == "." else f"{parent.as_posix()}/views.js"
-        found.append({"module": relative, "exports": list(module.view_exports)})
+        for specifier, names in module.view_exports.items():
+            found.append({"module": specifier, "exports": list(names)})
     return found
 
 

@@ -25,8 +25,7 @@ def _render_module(module, project):
     names = _import_names(module)
     if names:
         head.append(f"import {{ {', '.join(names)} }} from {_js_string(project.import_from)};")
-    if _needs_views(module):
-        head.append("import * as views from './views.js';")
+    head.extend(_view_imports(module))
     blocks = []
     consts = _consts(module)
     if consts:
@@ -53,8 +52,11 @@ def _import_names(module):
     return [name for name in _IMPORTS if name in used]
 
 
-def _needs_views(module):
-    return any(isinstance(entry, Pattern) and entry.view.style == "module" for entry in _walk(module))
+def _view_imports(module):
+    return [
+        f"import * as {alias} from {_js_string(specifier)};"
+        for specifier, alias in module.js_aliases.items()
+    ]
 
 
 def _consts(module):
@@ -81,7 +83,7 @@ def _view_value(view):
             options.append(("permanent", "true"))
         expr = f"RedirectView.asView({_object(options)})"
     else:
-        expr = f"views.{view.export_name}"
+        expr = f"{view.import_alias}.{view.export_name}"
     if view.login_required:
         return f"loginRequired({expr})"
     return expr
@@ -102,8 +104,14 @@ def _array(module, from_path, indent):
 
 
 def _pattern_call(entry):
-    view = entry.view.const or f"views.{entry.view.export_name}"
-    return f"{entry.kind}({_js_string(entry.route)}, {view}, {_js_string(entry.name)})"
+    view = entry.view
+    if view.const:
+        ref = view.const
+    elif view.import_alias:
+        ref = f"{view.import_alias}.{view.export_name}"
+    else:
+        ref = view.export_name
+    return f"{entry.kind}({_js_string(entry.route)}, {ref}, {_js_string(entry.name)})"
 
 
 def _include_call(entry, from_path, indent):
