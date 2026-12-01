@@ -61,3 +61,7 @@ target/
 # Mac
 .DS_Store
 
+# Generated storeys export, and a local checkout of the JS library used by parity tests.
+storeys_export/
+.storeys/
+
