@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "django-storeys"
+version = "0.1.0"
+description = "Export a Django URL conf and Jinja2 templates for storeys vONE."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "BSD-2-Clause"
+license-files = ["LICENSE"]
+authors = [{ name = "BeeDesk, Inc." }]
+classifiers = [
+    "Private :: Do Not Upload",
+    "Framework :: Django",
+    "Framework :: Django :: 6.1",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = [
+    "Django>=6.1,<6.2",
+    "jinja2>=3.1",
+]
+
+[tool.setuptools.packages.find]
+include = ["storeys*"]

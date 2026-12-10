@@ -1,124 +1,166 @@
-Django Storeys
-==============
-[![Docs](https://readthedocs.org/projects/django-storeys/badge/)](http://django-storeys.readthedocs.org) [![CI](https://travis-ci.org/storeys/django-storeys.svg?branch=master)](https://travis-ci.org/storeys/django-storeys) [![Coverage](https://coveralls.io/repos/github/storeys/django-storeys/badge.svg?branch=master)](https://coveralls.io/github/storeys/django-storeys?branch=master)
-[![Version](https://badge.fury.io/py/django-storeys.svg)](https://pypi.python.org/pypi/django-storeys)
+# django-storeys
 
+django-storeys exports a Django URL conf, and the Jinja2 templates and static files behind it, for [storeys](https://github.com/storeys/storeys) vONE.
 
+vONE is the browser library: `path()` / `re_path()` / `include()`, class-based views, and Jinja2 templates rendered by nunjucks. This package is the Django 6 side of that. One URLconf, written for Django, walked with Django's resolver, written out as the ES modules storeys imports.
 
-## Introduction
+```js
+import { include, path } from 'storeys';
 
-`django-storeys` is the server counterpart of `storeys`. It lets you generate the skeleton of a single page app using storeys, basing on an existing Django app.
-
-
-## Install application
-
-```
-cd ${MY_DJANGO_APP}
-mkdir -p ${MY_DJANGO_APP}/submodules
-git submodule add submodules/django-storeys
-git submodule update --recursive --init
-ln -s submodules/django-storeys lib/storeys
+export default [
+  path('', include(() => import('./app/urls.js'))),
+  path('receipts/', include(() => import('./receipts/urls.js'), 'receipts')),
+];
 ```
 
-## Generate skeleton
+```js
+export const appName = 'receipts';
 
-Run `collect_storeys_routes` django management command.
-It collects `urls.js` files with routes based on `urls.py`.
-
-```
-python tests/manage.py collect_storeys_routes
-```
-
-This command scans all applications inside the current project for `urls.py` to create route files 'urls.js` for the client-side use.
-
-It creates stub for `TemplateView` or `StoreysView`, and other views is ignored!
-
-
-#### Example:
-```
-# application/urls.py
-
-# Will be included into Storeys routes
-url('^test/$', StoreysView.as_view(
-        template_name='index.html',
-    ),
-    name='tests'
-),
-
-# Will be included into Storeys routes
-url('^another_test/$', TemplateView.as_view(
-        template_name='index.html',
-    ),
-    name='tests_view'
-),
-
-# Will be ignored and not included into routes. Due to `TestView`
-url('^another_test/$', TestView.as_view(
-        template_name='index.html',
-    ),
-    name='tests_view'
-),
+export default [
+  path('', list, 'list'),
+  path('<int:pk>/', detail, 'detail'),
+];
 ```
 
-### Non-exported apps
+The client is untrusted. Exporting a route lets the browser reverse it and render a template. Django still decides every read and write.
 
-Storeys let you specific `urlpatterns` to exclude. The references of excluded urls can be added in `non_exported_urlpatterns` tuples.
+This line is not published to PyPI.
 
-#### Example:
+## Install
 
-```
-# application/urls.py
-# ...
+Python 3.12+, Django 6.1.
 
-# Url patterns `admin.site.urls`, and named patterns with names `exclude2` and `test` will be ignored by parser.
-
-non_exported_urlpatterns = (
-    urlref(module_name='admin.site.urls'),
-    urlref(name='exclude2'),
-    urlref(name='test'),
-)
-
+```bash
+pip install -e .
 ```
 
-#### Running the server:
+Add `storeys` to `INSTALLED_APPS` and point the Jinja2 backend at the same globals the browser uses:
 
-```
-python tests/manage.py runserver
-```
+```python
+INSTALLED_APPS = [
+    # ...
+    "storeys",
+    "app",
+    "receipts",
+]
 
-And then just visit `127.0.0.1:8000/tests/` into your browser
+TEMPLATES = [
+    {
+        "BACKEND": "storeys.jinja2.StoreysJinja2",
+        "APP_DIRS": True,
+        "OPTIONS": {"environment": "storeys.jinja2.environment"},
+    }
+]
 
-
-
-## Test
-
-### Django Tests
-```
-git submodule sync --recursive
-git submodule update --init --recursive
-
-./bin/test.sh test
-```
-
-### QUnit Tests
-```
-git submodule sync --recursive
-git submodule update --init --recursive
-
-./bin/test.sh runserver
-
-## Open browser at http://localhost:8000/tests
+STOREYS = {
+    "APPS": ["app", "receipts", "notes"],
+    "VIEWS": [],
+    "HASHCONF": "notes.hashes",
+}
 ```
 
+`StoreysJinja2` is Django's Jinja2 backend with one change: it reads `<app>/templates/`, the directory storeys searches. Django's own Jinja2 backend reads `<app>/jinja2/`.
 
-## Examples
+Templates are Jinja2, shared by both sides:
 
+```jinja
+<a href="{{ url('receipts:detail', pk=receipt.id) }}">{{ receipt.title }}</a>
+<a href="{{ hashurl('notes:note', pk=receipt.id) }}">Note</a>
+<link rel="stylesheet" href="{{ static('app/app.css') }}">
+{{ csrf_input() }}
 ```
-git submodule sync --recursive
-git submodule update --init --recursive
 
-./bin/example.sh runserver
+## Allow-list
 
-## Open browser at http://localhost:8000/
+`export_storeys` walks `get_resolver().url_patterns`. A named pattern is exported when:
+
+- its URLconf belongs to an app in `STOREYS["APPS"]`, and the view is a `TemplateView` or `RedirectView` (or a subclass), or
+- the view class or function is listed in `STOREYS["VIEWS"]` by dotted path, or
+- the view sets `storeys_export = True`.
+
+`storeys_export = False` keeps a view out even when its app is listed. Unnamed patterns are skipped. Anything else in an allow-listed app, including a function view, is skipped until it is named in `VIEWS` or marked `storeys_export`.
+
+`LoginRequiredMixin` and `storeys_login_required = True` wrap the browser view in `loginRequired()`. That is a navigation hint. The server still checks.
+
+A plain `TemplateView` becomes `TemplateView.asView({ templateName })`. `storeys_target` is copied to `target`. A plain `RedirectView` becomes `RedirectView.asView({ url, patternName, permanent })`. `LoginRequiredMixin` with Django's default login redirect becomes `loginRequired()`.
+
+A subclass that replaces request or context behavior is refused. That includes `get`, `post`, `dispatch`, `get_context_data`, `get_template_names`, `render_to_response`, `get_redirect_url`, and the same methods inherited from a mixin or an intermediate base, plus `extra_context`, `content_type`, `query_string`, `preserve_request`, and URL `kwargs` defaults. The error names the view and the method or attribute. Opt in by setting `storeys_js` to a module specifier, or `STOREYS["JS_VIEWS"]` to a map of dotted path to specifier. The export then imports that module and uses its export of the same name. django-storeys does not write the module, and a later run will not delete it.
+
+```python
+class ReceiptList(TemplateView):
+    template_name = "receipts/list.html"
+    storeys_js = "./views.js"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        context["receipts"] = self.get_queryset()
+        return context
 ```
 
+```js
+import * as views from './views.js';
+
+export default [
+  path('', views.ReceiptList, 'list'),
+];
+```
+
+Routes in the project `ROOT_URLCONF` are not covered by `APPS`, because that module is not an installed app. Put page routes in an app URLconf, or list the view in `VIEWS`.
+
+```bash
+python manage.py export_storeys
+python manage.py export_storeys --output ./storeys_export --precompile
+```
+
+The default output directory is `BASE_DIR/storeys_export`. The command writes:
+
+| Path | What it is |
+| --- | --- |
+| `urls.js` and `<app>/urls.js` | Path ES modules. `include()` of a Python module is `() => import('./<app>/urls.js')`. |
+| `hashes.js` | `ROOT_HASHCONF`, same module shape, when `STOREYS["HASHCONF"]` is set. |
+| `<app>/templates/...` | The app's Jinja2 templates, laid out for storeys' app-directories loader. |
+| `static/...` | Static files from those apps, via Django's app-directories finder. |
+| `manifest.json` | Routes, the `registerCache` list, and the file list. The next run deletes files that disappeared from this list. |
+| `compiled.js` | Only with `--precompile`. |
+
+## Hash routes
+
+`STOREYS["HASHCONF"]` names a Django URLconf. It is walked with the same allow-list as the path conf and written as `hashes.js`, which the page loads as `ROOT_HASHCONF`. `include()`, `appName`, converters, and `re_path()` are the same as on the path side. A fragment `TemplateView` has to set `storeys_target`; storeys swaps that element and leaves the rest of the page. A hash that matches nothing stays an in-page anchor.
+
+`hashurl()` reverses a name in that conf to `#note/1/`.
+
+```js
+import hashes from './hashes.js';
+
+configure({
+  ROOT_URLCONF: urlpatterns,
+  ROOT_HASHCONF: hashes,
+});
+```
+
+## Offline
+
+The export directory is the shell a page can precache. `manifest.registerCache` lists every `.html`, `.js`, `.mjs`, and `.css` file in that tree — the suffixes `storeys/offline/worker.js` treats as cache-first. The page resolves them and passes them to `registerCache`:
+
+```js
+const manifest = await fetch(new URL('./manifest.json', exportBase)).then((res) => res.json());
+await registerCache({
+  script: new URL('./sw.js', exportBase).href,
+  identity: user.id,
+  urls: manifest.registerCache.map((path) => new URL(path, exportBase).href),
+});
+```
+
+`--precompile` adds `compiled.js` to that list. It shells out to Node and nunjucks, the same call as `storeys/template/precompile.js`, and needs `STOREYS["JS"]` or `STOREYS_JS` pointing at a storeys checkout. `registerCache` requires an `identity` (a user id, or an explicit logged-out id such as `'anonymous'`). This package does not register the worker, choose that id, or queue writes. `OfflineData` and `WriteQueue` stay in the client. A `RequestError` from building a request is not queued; only a `NetworkError` from `fetch` is.
+
+## Tests
+
+```bash
+python -m django test tests --settings=tests.settings
+```
+
+Set `STOREYS_JS` to a storeys vONE checkout (`npm install` there first) to also render the sample pages in storeys and compare them with Django's Jinja2 backend, including `hashurl()` and an unknown fragment. The workflow pins storeys commit `866accd62b9c4c9e64a2213314d2db5e1c674394`.
+
+## License
+
+BSD, copyright 2015 BeeDesk, Inc. See `LICENSE`. vONE did not relicense.
