@@ -5,8 +5,11 @@ Anything else in the output directory, including a hand-written ``views.js``,
 is left alone.
 """
 
+import hashlib
 import json
 import os
+import shutil
+import tempfile
 from pathlib import Path
 
 from django.apps import apps
@@ -14,6 +17,7 @@ from django.conf import settings
 from django.contrib.staticfiles.finders import get_finder
 from django.contrib.staticfiles.utils import get_files
 
+from storeys.client import check_boot
 from storeys.conf import get_config
 from storeys.emit import render_modules
 from storeys.export import ExportError
@@ -21,11 +25,42 @@ from storeys.offline import precompile_module
 from storeys.version import __version__
 
 
-def write_export(project, output, *, precompile=False):
+def write_export(project, output, *, precompile=False, client=None):
     """Write ``project`` under ``output`` and return the manifest."""
     output = _check_output(Path(output))
+    if client is not None:
+        client = Path(client).resolve()
+        if client == output or client in output.parents or output in client.parents:
+            raise ExportError(f"Client source {client} and output {output} must be separate.")
+    # A previous export or hand-written output file must never satisfy an
+    # import or make its way into compiled.js. Publish the manifest last.
+    with tempfile.TemporaryDirectory() as tmp:
+        stage = Path(tmp)
+        manifest = _build(project, stage, precompile, client)
+        if client is not None:
+            check_boot(stage, manifest)
+        _publish(stage, output, manifest)
+        return manifest
+
+
+def _publish(stage, output, manifest):
     output.mkdir(parents=True, exist_ok=True)
-    previous = _previous_files(output / "manifest.json")
+    previous = set(_previous_files(output / "manifest.json"))
+    destinations = {}
+    for relative in manifest["files"]:
+        dest = _under(output, output / relative)
+        if "shell" in manifest and dest.exists() and relative not in previous:
+            raise ExportError(f"Refusing to replace a file not owned by the export: {dest}")
+        destinations[relative] = dest
+    marker = destinations.pop("manifest.json")
+    for relative, dest in destinations.items():
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(stage / relative, dest)
+    _delete_stale(output, previous, manifest["files"])
+    shutil.copyfile(stage / "manifest.json", marker)
+
+
+def _build(project, output, precompile, client):
     written = []
     notes = list(project.notes)
     for relative, source in render_modules(project).items():
@@ -43,8 +78,9 @@ def write_export(project, output, *, precompile=False):
     views = _view_modules(project)
     for item in views:
         notes.append(f"{item['module']} must export {', '.join(item['exports'])}.")
-    register_cache = _register_cache(written)
-    written.append("manifest.json")
+    if client is not None:
+        _collect_client(client, output, written)
+    files = sorted(set(written))
     manifest = {
         "generator": "django-storeys",
         "version": __version__,
@@ -56,12 +92,16 @@ def write_export(project, output, *, precompile=False):
         "gaps": list(project.gaps),
         "views": views,
         "precompiled": precompiled,
-        "registerCache": register_cache,
+        "registerCache": _register_cache(files),
         "routeCount": len(project.routes),
-        "files": sorted(set(written)),
+        "files": sorted([*files, "manifest.json"]),
+        "sha256": {
+            path: hashlib.sha256((output / path).read_bytes()).hexdigest() for path in files
+        },
     }
+    if client is not None:
+        manifest["shell"] = "index.html"
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    _delete_stale(output, previous, manifest["files"])
     return manifest
 
 
@@ -81,6 +121,33 @@ def _view_modules(project):
         for specifier, names in module.view_exports.items():
             found.append({"module": specifier, "exports": list(names)})
     return found
+
+
+def _collect_client(client, output, written):
+    if not (client / "index.html").is_file():
+        raise ExportError(f"Missing client shell: {client / 'index.html'}")
+    js = get_config()["JS"]
+    if not js:
+        raise ExportError("Set STOREYS['JS'] or STOREYS_JS to a storeys checkout for --client.")
+    if not (js / "storeys/index.js").is_file():
+        raise ExportError(f"Missing storeys entry: {js / 'storeys/index.js'}")
+    for source in (js / "storeys").rglob("*.js"):
+        _copy_file(source, output / "vendor" / source.relative_to(js), output, written)
+    for source in (js / "node_modules/nunjucks/browser/nunjucks.min.js", js / "vendor/nunjucks-esm.js"):
+        if not source.is_file():
+            raise ExportError(f"Missing {source}. Run npm install in the storeys checkout.")
+        _copy_file(source, output / "vendor" / source.name, output, written)
+    reserved = {*written, "manifest.json"}
+    for source in client.rglob("*"):
+        relative = source.relative_to(client)
+        if any(part.startswith(".") for part in relative.parts):
+            continue
+        if source.is_symlink():
+            raise ExportError(f"Symlinks are not supported in client assets: {source}")
+        if source.is_file():
+            if relative.as_posix() in reserved:
+                raise ExportError(f"Client file conflicts with export: {relative}")
+            _copy_file(source, output / relative, output, written)
 
 
 def _copy_templates(output, labels, written):

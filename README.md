@@ -120,8 +120,67 @@ The default output directory is `BASE_DIR/storeys_export`. The command writes:
 | `hashes.js` | `ROOT_HASHCONF`, same module shape, when `STOREYS["HASHCONF"]` is set. |
 | `<app>/templates/...` | The app's Jinja2 templates, laid out for storeys' app-directories loader. |
 | `static/...` | Static files from those apps, via Django's app-directories finder. |
-| `manifest.json` | Routes, the `registerCache` list, and the file list. The next run deletes files that disappeared from this list. |
+| `manifest.json` | Routes, the `registerCache` list, SHA-256 hashes and the file list. The next run deletes files that disappeared from this list. |
 | `compiled.js` | Only with `--precompile`. |
+
+## Collect a bootable client
+
+Use `export_storeys --client DIR` at build time to include a public client
+directory and verify the first render in Chromium. Without `--client`, the
+existing route and asset export still runs without a browser.
+
+Try the example from this checkout with Node 22 and Python 3.12+:
+
+```bash
+python -m pip install -e '.[collect]'
+python -m playwright install chromium
+git clone https://github.com/storeys/storeys.git .storeys
+git -C .storeys checkout 866accd62b9c4c9e64a2213314d2db5e1c674394
+npm --prefix .storeys install --ignore-scripts
+export STOREYS_JS="$PWD/.storeys"
+python -m django export_storeys --settings=tests.settings --client tests/client --output storeys_export
+python -m http.server 8765 --bind 127.0.0.1 --directory storeys_export
+```
+
+Open `http://127.0.0.1:8765/`. The page changes from “Loading…” to “Welcome”
+with only the export directory served. Set `STOREYS_CHROMIUM` to an installed
+Chromium executable instead of downloading one. Add `--precompile` to use
+`compiled.js` in the example.
+
+For your own project, point `--client` at a **public assets only** directory
+separate from the output. Use [tests/client](tests/client) as a starting point.
+
+- Provide `index.html` with the import map and module entry. All non-hidden
+  files are copied relative to this directory, including any custom view
+  modules. Symlinks and collisions with generated files are rejected.
+- Set `STOREYS["JS"]` or `STOREYS_JS` to a Storeys checkout with npm dependencies
+  installed. Collection ships its JS modules under `vendor/storeys/`, plus
+  `vendor/nunjucks.min.js` and `vendor/nunjucks-esm.js`.
+- Await `Storeys.start()` to load the generated URLconfs, including lazy
+  includes. After the first successful render, signal
+  `window.dispatchEvent(new Event('storeys:ready'))`. Propagate startup errors.
+  The example uses the manifest's app order and optional hash URLconf.
+
+Collection runs trusted client code in a fresh Chromium context. Only GETs
+for staged files can succeed. Use local startup data if the first page normally
+requires a live API. Missing scripts, failed imports, uncaught page errors and
+a missing ready signal fail the command. The ready wait is ten seconds.
+Storeys and Nunjucks resolve the actual templates, so a failed app-directory
+probe can still fall through to the next app. The check covers the startup
+path through the ready event. It cannot verify later interactions or branches
+that did not run.
+
+Validation runs in a clean staging directory. A failed boot leaves the previous
+export intact. Deploy the output only after the command succeeds. The manifest
+lists the shell under `shell` for a checked client and maps each exported path
+to its SHA-256 hex digest under `sha256`, excluding the manifest itself.
+At runtime serve the shell and assets directly, or check for the collected
+manifest before serving the shell. No Django source scan or browser process
+is needed at request time.
+
+To reproduce the isolated boot and missing-file checks, run
+`python -m django test tests.test_client --settings=tests.settings` with the
+same environment.
 
 ## Hash routes
 
