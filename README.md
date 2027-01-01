@@ -153,6 +153,36 @@ await registerCache({
 
 `--precompile` adds `compiled.js` to that list. It shells out to Node and nunjucks, the same call as `storeys/template/precompile.js`, and needs `STOREYS["JS"]` or `STOREYS_JS` pointing at a storeys checkout. `registerCache` requires an `identity` (a user id, or an explicit logged-out id such as `'anonymous'`). This package does not register the worker, choose that id, or queue writes. `OfflineData` and `WriteQueue` stay in the client. A `RequestError` from building a request is not queued; only a `NetworkError` from `fetch` is.
 
+## Online batch
+
+Mount `storeys.batch.BatchView` and list the routes one Save may call:
+
+```python
+path("api/batch/", BatchView.as_view()),
+
+STOREYS = {
+    "BATCH_ROUTES": [
+        {"name": "api:receipt-detail", "methods": ["PATCH", "DELETE"]},
+        {"name": "api:line-detail", "methods": ["PATCH", "DELETE"]},
+        {"name": "api:line-list", "methods": ["POST"]},
+    ],
+}
+```
+
+`POST` a JSON array of `{method, url, data}`. Dispatch runs in order inside one `transaction.atomic()`. Only those local routes and methods are resolved. External URLs, another batch, and unlisted targets are rejected. Each operation calls the real view as the caller. A returned 4xx rolls the transaction back. Success returns ordered `results` with index, status, and data.
+
+Supported views are ordinary Django or DRF views that accept a JSON body. Side effects that cannot roll back should wait until commit. Offline session replay stays out of this endpoint.
+
+Repeatable client check against the disposable host:
+
+```bash
+python -m django migrate --settings=tests.live_settings
+python -m django runserver 127.0.0.1:8766 --settings=tests.live_settings
+DJANGO_ORIGIN=http://127.0.0.1:8766 node tests/client_batch.mjs
+```
+
+Seed one receipt and two lines first. The script uses the dataset.js client at the revision recorded in the pull request.
+
 ## Tests
 
 ```bash

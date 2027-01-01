@@ -60,6 +60,7 @@ target/
 
 # Mac
 .DS_Store
+batch-demo.sqlite3
 
 # Generated storeys export, and a local checkout of the JS library used by parity tests.
 storeys_export/
