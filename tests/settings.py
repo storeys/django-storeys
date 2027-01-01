@@ -15,8 +15,11 @@ STATIC_URL = "/static/"
 INSTALLED_APPS = [
     "django.contrib.auth",
     "django.contrib.contenttypes",
+    "django.contrib.sessions",
     "django.contrib.staticfiles",
+    "rest_framework",
     "storeys",
+    "tests.sample.api",
     "tests.sample.app",
     "tests.sample.receipts",
     "tests.sample.notes",
@@ -24,7 +27,10 @@ INSTALLED_APPS = [
     "tests.sample.hidden",
 ]
 
-MIDDLEWARE = []
+MIDDLEWARE = [
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+]
 
 TEMPLATES = [
     {
@@ -45,4 +51,10 @@ STOREYS = {
     "APPS": ["app", "receipts", "notes"],
     "VIEWS": [],
     "HASHCONF": "tests.sample.hashes.urls",
+    "BATCH_ROUTES": [
+        {"name": "api:receipt-list", "methods": ["POST"]},
+        {"name": "api:receipt-detail", "methods": ["PATCH", "DELETE"]},
+        {"name": "api:line-list", "methods": ["POST"]},
+        {"name": "api:line-detail", "methods": ["PATCH", "DELETE"]},
+    ],
 }

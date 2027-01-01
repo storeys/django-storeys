@@ -10,7 +10,7 @@ from pathlib import Path
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 
-_KEYS = {"APPS", "VIEWS", "OUTPUT", "HASHCONF", "IMPORT", "JS", "JS_VIEWS"}
+_KEYS = {"APPS", "VIEWS", "OUTPUT", "HASHCONF", "IMPORT", "JS", "JS_VIEWS", "BATCH_ROUTES"}
 
 
 class StoreysConfigError(ImproperlyConfigured):
@@ -39,6 +39,7 @@ def get_config():
         "IMPORT": _import_from(raw.get("IMPORT", "storeys")),
         "JS": None if js in (None, "") else Path(js),
         "JS_VIEWS": _js_views(raw.get("JS_VIEWS", {})),
+        "BATCH_ROUTES": _batch_routes(raw.get("BATCH_ROUTES", [])),
     }
 
 
@@ -57,6 +58,27 @@ def _hashconf(value):
     if not isinstance(value, str):
         raise StoreysConfigError("STOREYS['HASHCONF'] must be a URLconf module path.")
     return value
+
+
+def _batch_routes(value):
+    if value in (None, []):
+        return []
+    if not isinstance(value, list):
+        raise StoreysConfigError("STOREYS['BATCH_ROUTES'] must be a list of route dicts.")
+    cleaned = []
+    for item in value:
+        if not isinstance(item, dict) or not item.get("name") or not item.get("methods"):
+            raise StoreysConfigError(
+                "STOREYS['BATCH_ROUTES'] entries need a URL name and a methods list."
+            )
+        methods = item["methods"]
+        if not isinstance(methods, (list, tuple)) or any(not isinstance(method, str) for method in methods):
+            raise StoreysConfigError("STOREYS['BATCH_ROUTES'] methods must be a list of strings.")
+        cleaned.append({
+            "name": item["name"],
+            "methods": [method.upper() for method in methods],
+        })
+    return cleaned
 
 
 def _js_views(value):

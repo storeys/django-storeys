@@ -153,6 +153,51 @@ await registerCache({
 
 `--precompile` adds `compiled.js` to that list. It shells out to Node and nunjucks, the same call as `storeys/template/precompile.js`, and needs `STOREYS["JS"]` or `STOREYS_JS` pointing at a storeys checkout. `registerCache` requires an `identity` (a user id, or an explicit logged-out id such as `'anonymous'`). This package does not register the worker, choose that id, or queue writes. `OfflineData` and `WriteQueue` stay in the client. A `RequestError` from building a request is not queued; only a `NetworkError` from `fetch` is.
 
+## Online batch
+
+Mount `storeys.batch.BatchView` and list the routes one Save may call:
+
+```python
+path("api/batch/", BatchView.as_view()),
+
+STOREYS = {
+    "BATCH_ROUTES": [
+        {"name": "api:receipt-detail", "methods": ["PATCH", "DELETE"]},
+        {"name": "api:line-detail", "methods": ["PATCH", "DELETE"]},
+        {"name": "api:line-list", "methods": ["POST"]},
+    ],
+}
+```
+
+`POST` a JSON array of `{method, url, data}`. Dispatch runs in order inside one `transaction.atomic()`. Only those local routes and methods are resolved. External URLs, another batch, and unlisted targets are rejected. Each operation calls the real view as the caller. A returned 4xx rolls the transaction back. Success returns ordered `results` with index, status, and data.
+
+Use unique, fully qualified URL names and synchronous Django or DRF views
+returning JSON or 204. Use the default database for every write and schedule
+irreversible effects with `transaction.on_commit()`. A failed response identifies
+the operation by index. Earlier results retain their view status with
+`rolled_back: true` and null data. Redirects also reject the batch.
+
+Keep Django CSRF middleware enabled on the batch endpoint. The inner requests
+carry the caller's headers, session and user. View permissions, authentication
+and validation run for each operation. Middleware runs only on the outer POST,
+so exclude routes relying on path-specific middleware, response cookies, or
+streaming. Offline replay stays separate.
+
+From the Django checkout with dependencies installed, use Node 20+ and a
+sibling dataset.js checkout. The seed command resets the disposable demo data.
+
+```bash
+git clone https://github.com/storeys/dataset.js.git ../dataset.js
+git -C ../dataset.js checkout 7683e29a24ddf895f09aaf90802aa7ae93805a91
+python -m django migrate --settings=tests.live_settings
+python -m tests.seed_api
+python -m django runserver 127.0.0.1:8766 --settings=tests.live_settings
+# In another terminal, from the same Django checkout
+DJANGO_ORIGIN=http://127.0.0.1:8766 node tests/client_batch.mjs
+```
+
+Set `DATASET_JS` to use a different checkout path. Reseed before each run.
+
 ## Tests
 
 ```bash
