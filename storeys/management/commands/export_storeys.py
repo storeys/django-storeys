@@ -12,6 +12,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--output", help="Directory to write. Defaults to STOREYS['OUTPUT'].")
+        parser.add_argument("--client", metavar="DIR", help="Collect and boot-check a public client directory.")
         parser.add_argument(
             "--precompile",
             action="store_true",
@@ -22,10 +23,14 @@ class Command(BaseCommand):
         try:
             project = export_routes()
             output = Path(options["output"]) if options["output"] else get_config()["OUTPUT"]
-            manifest = write_export(project, output, precompile=options["precompile"])
+            manifest = write_export(
+                project, output, precompile=options["precompile"], client=options["client"]
+            )
         except ExportError as exc:
             raise CommandError(str(exc)) from exc
         self.stdout.write(f"Exported {manifest['routeCount']} routes to {output}")
+        if "shell" in manifest:
+            self.stdout.write(f"Boot verified: {manifest['shell']} ({len(manifest['sha256'])} hashed files)")
         for note in manifest["notes"]:
             self.stdout.write(note)
         for gap in manifest["gaps"]:
