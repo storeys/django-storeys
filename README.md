@@ -171,17 +171,32 @@ STOREYS = {
 
 `POST` a JSON array of `{method, url, data}`. Dispatch runs in order inside one `transaction.atomic()`. Only those local routes and methods are resolved. External URLs, another batch, and unlisted targets are rejected. Each operation calls the real view as the caller. A returned 4xx rolls the transaction back. Success returns ordered `results` with index, status, and data.
 
-Supported views are ordinary Django or DRF views that accept a JSON body. Side effects that cannot roll back should wait until commit. Offline session replay stays out of this endpoint.
+Use unique, fully qualified URL names and synchronous Django or DRF views
+returning JSON or 204. Use the default database for every write and schedule
+irreversible effects with `transaction.on_commit()`. A failed response identifies
+the operation by index. Earlier results retain their view status with
+`rolled_back: true` and null data. Redirects also reject the batch.
 
-Repeatable client check against the disposable host:
+Keep Django CSRF middleware enabled on the batch endpoint. The inner requests
+carry the caller's headers, session and user. View permissions, authentication
+and validation run for each operation. Middleware runs only on the outer POST,
+so exclude routes relying on path-specific middleware, response cookies, or
+streaming. Offline replay stays separate.
+
+From the Django checkout with dependencies installed, use Node 20+ and a
+sibling dataset.js checkout. The seed command resets the disposable demo data.
 
 ```bash
+git clone https://github.com/storeys/dataset.js.git ../dataset.js
+git -C ../dataset.js checkout 7683e29a24ddf895f09aaf90802aa7ae93805a91
 python -m django migrate --settings=tests.live_settings
+python -m tests.seed_api
 python -m django runserver 127.0.0.1:8766 --settings=tests.live_settings
+# In another terminal, from the same Django checkout
 DJANGO_ORIGIN=http://127.0.0.1:8766 node tests/client_batch.mjs
 ```
 
-Seed one receipt and two lines first. The script uses the dataset.js client at the revision recorded in the pull request.
+Set `DATASET_JS` to use a different checkout path. Reseed before each run.
 
 ## Tests
 

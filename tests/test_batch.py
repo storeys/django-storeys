@@ -1,6 +1,9 @@
 import json
 
-from django.test import Client, TestCase
+from unittest.mock import patch
+
+from django.contrib.auth import get_user_model
+from django.test import Client, TestCase, override_settings
 
 from tests.sample.api.models import Line, Receipt
 
@@ -47,6 +50,8 @@ class BatchTests(TestCase):
         ])
         self.assertEqual(response.status_code, 400)
         body = response.json()
+        self.assertIsNone(body["results"][0]["data"])
+        self.assertTrue(body["results"][0]["rolled_back"])
         self.assertEqual(body["results"][1]["index"], 1)
         self.assertEqual(body["results"][1]["data"]["account"], ["Unknown account"])
         self.receipt.refresh_from_db()
@@ -69,12 +74,16 @@ class BatchTests(TestCase):
         self.assertEqual(self.receipt.payee, "Blue Bottle")
         self.assertEqual(self.line12.account, 67)
 
-    def test_exception_rolls_back_and_stops(self):
+    @patch("tests.sample.api.views.LineDetail.patch")
+    @patch("storeys.batch.logger")
+    def test_exception_rolls_back_and_stops(self, logger, next_view):
         response = self.post_batch([
             {"method": "PATCH", "url": f"/api/receipts/{self.receipt.id}/", "data": {"payee": "Juniper Foods", "explode": True}},
             {"method": "PATCH", "url": f"/api/lines/{self.line12.id}/", "data": {"account": 89}},
         ])
-        self.assertGreaterEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 500)
+        self.assertNotIn("receipt write exploded", response.content.decode())
+        next_view.assert_not_called()
         self.receipt.refresh_from_db()
         self.line12.refresh_from_db()
         self.assertEqual(self.receipt.payee, "Blue Bottle")
@@ -127,3 +136,61 @@ class BatchTests(TestCase):
         self.assertEqual(unapproved.status_code, 400)
         self.receipt.refresh_from_db()
         self.assertEqual(self.receipt.payee, "Blue Bottle")
+
+    def test_redirect_and_unapproved_method_fail_at_their_index(self):
+        from django.http import HttpResponseRedirect
+
+        first = {"method": "PATCH", "url": f"/api/receipts/{self.receipt.pk}/", "data": {"payee": "X"}}
+        for method in ("PATCH", "POST"):
+            with patch("tests.sample.api.views.LineDetail.patch", return_value=HttpResponseRedirect("/login/")):
+                response = self.post_batch([first, {"method": method, "url": f"/api/lines/{self.line12.pk}/"}])
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.json()["results"][-1]["index"], 1)
+            self.receipt.refresh_from_db()
+            self.assertEqual(self.receipt.payee, "Blue Bottle")
+
+    @override_settings(STOREYS={"BATCH_ROUTES": [{"name": "receipt-detail", "methods": ["PATCH"]}]})
+    def test_unqualified_name_does_not_enable_namespaced_route(self):
+        response = self.post_batch([{"method": "PATCH", "url": f"/api/receipts/{self.receipt.pk}/"}])
+        self.assertEqual(response.status_code, 400)
+
+    def test_conflict_has_same_headers_query_and_form_errors(self):
+        from rest_framework.response import Response
+
+        def conflict(request, pk):
+            self.assertEqual(request.headers["If-Match"], "old")
+            self.assertEqual(request.query_params["version"], "7")
+            return Response({"non_field_errors": ["Stale record"]}, status=409)
+
+        path = f"/api/lines/{self.line12.pk}/?version=7"
+        with patch("tests.sample.api.views.LineDetail.patch", side_effect=conflict):
+            direct = self.client.patch(path, HTTP_IF_MATCH="old")
+            batch = self.client.post("/api/batch/", [{"method": "PATCH", "url": path}],
+                                     content_type="application/json", HTTP_IF_MATCH="old")
+        self.assertEqual(batch.status_code, direct.status_code)
+        self.assertEqual(batch.json()["form"], ["Stale record"])
+        self.assertEqual(batch.json()["results"][0]["data"], direct.json())
+
+
+class CallerTests(TestCase):
+    def setUp(self):
+        self.receipt = Receipt.objects.create(title="Coffee", payee="Blue Bottle", amount="4.50", month="2026-11")
+        self.path = f"/api/receipts/{self.receipt.pk}/"
+
+    def compare(self, client, expected, **headers):
+        data = {"payee": "Changed"}
+        direct = client.patch(self.path, data, content_type="application/json", **headers)
+        self.assertEqual(direct.status_code, expected)
+        batch = client.post("/api/batch/", [{"method": "PATCH", "url": self.path, "data": data}],
+                            content_type="application/json", **headers)
+        self.assertEqual(batch.status_code, expected)
+        self.receipt.refresh_from_db()
+        self.assertEqual(self.receipt.payee, "Blue Bottle")
+
+    def test_session_csrf(self):
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(get_user_model().objects.create_user(username="operator"))
+        self.compare(client, 403)
+
+    def test_basic_auth(self):
+        self.compare(self.client, 403, HTTP_AUTHORIZATION="Basic invalid")

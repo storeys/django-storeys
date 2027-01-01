@@ -1,23 +1,25 @@
-"""Apply one online Save through the host's real views.
-
-The host mounts ``BatchView`` and lists the routes a batch may call in
-``STOREYS['BATCH_ROUTES']``. Each operation is resolved with Django's
-resolver and run in process as the caller. The whole list runs in one
-``transaction.atomic()``. A returned 4xx or 5xx rolls the transaction
-back. The response never reports a rolled-back write as committed.
-"""
+"""Apply one online Save through explicitly enabled synchronous JSON views."""
 
 import json
-from urllib.parse import urlparse
+import logging
+from urllib.parse import urlsplit
 
+from asgiref.sync import iscoroutinefunction
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.http import HttpResponse, JsonResponse
+from django.http import Http404, JsonResponse
+from django.test import RequestFactory
 from django.urls import Resolver404, resolve
 from django.views import View
 
 from storeys.conf import get_config
 
+logger = logging.getLogger(__name__)
 ALLOWED_METHODS = {"POST", "PATCH", "PUT", "DELETE"}
+
+
+class BatchRejected(Exception):
+    """Invalid operation or target."""
 
 
 class BatchView(View):
@@ -26,62 +28,72 @@ class BatchView(View):
     def post(self, request):
         try:
             operations = json.loads(request.body.decode() or "null")
-        except json.JSONDecodeError:
+        except (UnicodeDecodeError, json.JSONDecodeError):
             return JsonResponse({"form": ["Batch body must be JSON."]}, status=400)
         if not isinstance(operations, list) or not operations:
             return JsonResponse({"form": ["Batch body must be a non-empty array."]}, status=400)
 
         results = []
-        try:
-            with transaction.atomic():
-                for index, operation in enumerate(operations):
-                    result = self._dispatch_one(request, operation, index)
-                    results.append(result)
-                    if result["status"] >= 400:
-                        transaction.set_rollback(True)
-                        return JsonResponse(
-                            {
-                                "form": _form_errors(result["data"]),
-                                "results": results,
-                            },
-                            status=result["status"] if result["status"] >= 400 else 400,
-                        )
-        except BatchRejected as exc:
-            return JsonResponse({"form": [str(exc)], "results": results}, status=400)
-        return JsonResponse({"results": results})
+        with transaction.atomic():
+            for index, operation in enumerate(operations):
+                try:
+                    result = self._dispatch_one(request, operation)
+                except BatchRejected as exc:
+                    result = _failure(400, str(exc))
+                except PermissionDenied:
+                    result = _failure(403, "Permission denied.")
+                except Http404:
+                    result = _failure(404, "Not found.")
+                except Exception:
+                    logger.exception("Batch operation %s failed", index)
+                    result = _failure(500, "Operation failed.")
+                result["index"] = index
+                if not 200 <= result["status"] < 300:
+                    transaction.set_rollback(True)
+                    for previous in results:
+                        previous.update(data=None, rolled_back=True)
+                    return JsonResponse(
+                        {"form": _form_errors(result["data"]), "results": [*results, result]},
+                        status=result["status"],
+                    )
+                results.append(result)
+            return JsonResponse({"results": results})
 
-    def _dispatch_one(self, request, operation, index):
+    def _dispatch_one(self, request, operation):
         if not isinstance(operation, dict):
-            raise BatchRejected(f"Operation {index} must be an object.")
+            raise BatchRejected("Each operation must be an object.")
         method = str(operation.get("method") or "").upper()
         url = operation.get("url")
         if method not in ALLOWED_METHODS:
-            raise BatchRejected(f"Operation {index} needs POST, PATCH, PUT, or DELETE.")
-        path = _local_path(url)
-        if path.rstrip("/").endswith("/batch") or path.rstrip("/").endswith("/api/batch"):
-            raise BatchRejected("A batch cannot dispatch another batch.")
-        try:
-            match = resolve(path)
-        except Resolver404 as exc:
-            raise BatchRejected(f"Operation {index} does not match a local route.") from exc
-        if not _route_allowed(match, method):
-            raise BatchRejected(f"Operation {index} is not an enabled batch route.")
+            raise BatchRejected("Expected POST, PATCH, PUT, or DELETE.")
+        if not isinstance(url, str) or not url.startswith("/") or url.startswith("//"):
+            raise BatchRejected("Expected a local absolute path.")
+        if "#" in url or "\\" in url or any(ord(char) < 32 for char in url):
+            raise BatchRejected("Invalid local path.")
 
-        inner = _inner_request(request, method, path, operation.get("data"))
+        inner = _inner_request(request, method, url, operation.get("data"))
         try:
-            response = match.func(inner, *match.args, **match.kwargs)
-        except Exception as exc:
-            return {
-                "index": index,
-                "method": method,
-                "url": url,
-                "status": 500,
-                "data": {"form": [str(exc)]},
-            }
+            match = resolve(inner.path_info, getattr(request, "urlconf", None))
+        except Resolver404 as exc:
+            raise BatchRejected("No matching local route.") from exc
+        view_class = getattr(match.func, "view_class", None)
+        if view_class and issubclass(view_class, BatchView):
+            raise BatchRejected("A batch cannot dispatch another batch.")
+        if not match.url_name or not any(
+            route["name"] == match.view_name and method in route["methods"]
+            for route in get_config()["BATCH_ROUTES"]
+        ):
+            raise BatchRejected("This batch route or method is not enabled.")
+        if iscoroutinefunction(match.func):
+            raise BatchRejected("Batch routes must be synchronous.")
+
+        inner.resolver_match = match
+        response = match.func(inner, *match.args, **match.kwargs)
         if hasattr(response, "render") and not getattr(response, "is_rendered", True):
             response.render()
+        if response.status_code < 200 or 300 <= response.status_code < 400:
+            return _failure(400, "Batch operations cannot redirect.")
         return {
-            "index": index,
             "method": method,
             "url": url,
             "status": response.status_code,
@@ -89,66 +101,36 @@ class BatchView(View):
         }
 
 
-class BatchRejected(Exception):
-    """The batch cannot be dispatched. The transaction rolls back."""
+def _failure(status, message):
+    return {"status": status, "data": {"form": [message]}}
 
 
-def _route_allowed(match, method):
-    allowed = get_config()["BATCH_ROUTES"]
-    names = {match.view_name, match.url_name}
-    for route in allowed:
-        if route["name"] in names and method in route["methods"]:
-            return True
-    return False
-
-
-def _local_path(url):
-    if not isinstance(url, str) or not url:
-        raise BatchRejected("Each operation needs a local url.")
-    parsed = urlparse(url)
-    if parsed.scheme or parsed.netloc:
-        raise BatchRejected("Batch urls must be local paths.")
-    path = parsed.path or url
-    if not path.startswith("/"):
-        path = "/" + path
-    return path
-
-
-def _inner_request(request, method, path, data):
-    from django.test import RequestFactory
-
-    body = b"" if data is None else json.dumps(data).encode()
-    factory = RequestFactory()
-    inner = factory.generic(
-        method,
-        path,
-        data=body,
-        content_type="application/json",
+def _inner_request(request, method, url, data):
+    # Preserve caller headers (including auth, cookies and preconditions). Only
+    # the outer request supplies credentials. Each view still runs its checks.
+    headers = {k: v for k, v in request.META.items() if k.startswith("HTTP_")}
+    headers["QUERY_STRING"] = urlsplit(url).query
+    inner = RequestFactory().generic(
+        method, url, data=b"" if data is None else json.dumps(data).encode(),
+        content_type="application/json", secure=request.is_secure(), **headers,
     )
-    if hasattr(request, "user"):
-        inner.user = request.user
-    inner.session = getattr(request, "session", None)
-    if request.META.get("HTTP_X_CSRFTOKEN"):
-        inner.META["HTTP_X_CSRFTOKEN"] = request.META["HTTP_X_CSRFTOKEN"]
-    if request.META.get("CSRF_COOKIE"):
-        inner.META["CSRF_COOKIE"] = request.META["CSRF_COOKIE"]
-    inner._dont_enforce_csrf_checks = getattr(request, "_dont_enforce_csrf_checks", False)
-    # The outer batch POST already passed CSRF. Inner writes reuse that caller.
-    inner.csrf_processing_done = True
+    for attr in ("user", "session", "urlconf", "_dont_enforce_csrf_checks"):
+        if hasattr(request, attr):
+            setattr(inner, attr, getattr(request, attr))
+    for key in ("CSRF_COOKIE", "REMOTE_ADDR", "SERVER_NAME", "SERVER_PORT"):
+        if key in request.META:
+            inner.META[key] = request.META[key]
     return inner
 
 
 def _response_data(response):
-    if isinstance(response, JsonResponse) or response.get("Content-Type", "").startswith("application/json"):
-        try:
-            return json.loads(response.content.decode() or "null")
-        except json.JSONDecodeError:
-            return response.content.decode()
-    if hasattr(response, "data"):
-        return response.data
     if response.status_code == 204 or not response.content:
         return None
-    return response.content.decode()
+    if "json" in response.get("Content-Type", ""):
+        return json.loads(response.content)
+    if response.status_code >= 400:
+        return {"form": [response.reason_phrase]}
+    raise BatchRejected("Expected a JSON response.")
 
 
 def _form_errors(data):

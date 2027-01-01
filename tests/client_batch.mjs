@@ -1,58 +1,51 @@
 // Drive the disposable Django host through the dataset.js client.
-//   DJANGO_ORIGIN=http://127.0.0.1:8000 node tests/client_batch.mjs
-import { RESTfulClient } from '/agent/repos/dataset.js/src/index.js';
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
+const checkout = process.env.DATASET_JS || '../dataset.js';
+const { RESTfulClient, BatchError } = await import(pathToFileURL(resolve(checkout, 'src/index.js')));
 const origin = process.env.DJANGO_ORIGIN || 'http://127.0.0.1:8766';
-
-async function fetchImpl(url, init = {}) {
-  const href = String(url).startsWith('http') ? url : `${origin}${url}`;
-  return fetch(href, init);
-}
-
+const fetchImpl = (url, init) => fetch(new URL(url, origin), init);
 const client = new RESTfulClient({ baseURL: '/api/', batchURL: 'batch/', fetchImpl });
 const receipts = client.create_dataset('receipts/');
 const lines = client.create_dataset('lines/');
-await receipts.browse();
-await lines.browse();
 
-const receipt = receipts.cached().find((row) => row.payee === 'Blue Bottle') || receipts.cached()[0];
-const receiptLines = lines.cached().filter((line) => line.receipt === receipt.id);
-const line12 = receiptLines.find((line) => line.account === 67) || receiptLines[1];
-const line11 = receiptLines.find((line) => line.account === 45) || receiptLines[0];
-
-let rejected = null;
-try {
-  await client.batch([
-    { method: 'PATCH', url: receipts.urlFor(receipt.id), data: { payee: '  Juniper   Foods ' } },
-    { method: 'PATCH', url: lines.urlFor(line12.id), data: { account: 0 } },
-  ]);
-} catch (err) {
-  rejected = err;
+function cached() {
+  return [receipts.peek(1).payee, lines.peek(11).account, lines.peek(12).account];
 }
 
-const afterReject = {
-  payee: (await receipts.read(receipt.id)).payee,
-  line12: (await lines.read(line12.id)).account,
-  line11: (await lines.read(line11.id)).account,
-};
+async function readHost() {
+  // read(pk) can hit the cache. Browse issues fresh GETs.
+  const rows = await receipts.browse();
+  const splits = await lines.browse();
+  return [rows.find(r => r.id === 1).payee, ...[11, 12].map(id => splits.find(r => r.id === id).account)];
+}
 
-await client.batch([
-  { method: 'PATCH', url: receipts.urlFor(receipt.id), data: { payee: '  Juniper   Foods ' } },
-  { method: 'PATCH', url: lines.urlFor(line12.id), data: { account: 89 } },
-]);
+function save(account) {
+  return client.batch([
+    { method: 'PATCH', url: receipts.urlFor(1), data: { payee: '  Juniper   Foods ' } },
+    { method: 'PATCH', url: lines.urlFor(12), data: { account } },
+  ]);
+}
 
-const afterRetry = {
-  payee: receipts.peek(receipt.id).payee,
-  line12: lines.peek(line12.id).account,
-  line11: lines.peek(line11.id).account,
-};
-
-const result = {
-  rejected: !!rejected,
-  rejectIndex: rejected?.body?.results?.[1]?.index ?? rejected?.results?.[1]?.index ?? null,
-  afterReject,
-  afterRetry,
-};
-console.log(JSON.stringify(result, null, 2));
-if (!result.rejected || afterReject.payee !== 'Blue Bottle' || afterReject.line12 !== 67) process.exit(1);
-if (afterRetry.payee !== 'Juniper Foods' || afterRetry.line12 !== 89 || afterRetry.line11 !== 45) process.exit(1);
+const before = ['Blue Bottle', 45, 67];
+const after = ['Juniper Foods', 45, 89];
+assert.deepEqual(await readHost(), before, 'Run python -m tests.seed_api first');
+await assert.rejects(save(0), (error) => {
+  assert.ok(error instanceof BatchError);
+  assert.equal(error.status, 400);
+  const failure = error.body.results[1];
+  assert.equal(failure.index, 1);
+  assert.equal(failure.url, lines.urlFor(12));
+  assert.deepEqual(failure.data.account, ['Unknown account']);
+  return true;
+});
+assert.deepEqual(cached(), before);
+const afterReject = await readHost();
+assert.deepEqual(afterReject, before);
+await save(89);
+assert.deepEqual(cached(), after);
+const afterRetry = await readHost();
+assert.deepEqual(afterRetry, after);
+console.log({ afterReject, afterRetry });
